@@ -1,0 +1,627 @@
+% =====================================================================
+%  Working draft v1.0 (federated multi-task paper)  --  section-by-section review
+%  Class: IEEEtran, journal layout.   Target length 10--12 pages.
+%  Colour notes:  \tbd{}      value that does not exist yet
+%                 \tbdnote{}  missing text / information
+%                 \prel{}     preliminary number from the internal pilot reports
+%                             (single split, not yet from the final protocol)
+%                 \todo{}     open question for the authors
+%  All four disappear when \draftfalse is set below.
+%  REVIEW STATUS: Abstract [ ]  Intro [ ]  Background [ ]  Related [ ]  Data [ ]
+%                 Methods [ ]  Protocol [ ]  Results [ ]  Trade-off [ ]
+%                 Comparison [ ]  Discussion [ ]  Appendices [ ]
+% =====================================================================
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{siunitx}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hidelinks]{hyperref}   % keep last among the packages above
+
+\newif\ifdraft \drafttrue          % set \draftfalse for the camera-ready PDF
+\newcommand{\tbd}{\ifdraft\textcolor{red}{\textbf{TBD}}\else--\fi}
+\newcommand{\tbdnote}[1]{\ifdraft\textcolor{red}{\textbf{[TBD: #1]}}\else--\fi}
+\newcommand{\prel}[1]{\ifdraft\textcolor{orange}{#1}\else #1\fi}
+\newcommand{\todo}[1]{\ifdraft\textcolor{blue}{[\textbf{TODO:} #1]}\fi}
+\newcommand{\yes}{\checkmark}              % provided and reported
+\newcommand{\part}{$\circ$}                % partial / preliminary / not validated
+\newcommand{\unk}{{\color{gray}?}}         % could not be verified from the sources read
+
+\newcommand{\adc}{ADC}
+\newcommand{\zadc}{Z-ADC}
+
+\begin{document}
+
+\title{Federated Multi-Task Learning for Neonatal HIE Lesion Segmentation, Severity Grading and Risk Estimation across MRI Acquisition Protocols}
+% TODO (title): working title; "across scanner vendors" must NOT be used unless the clients are rebuilt from the scanner metadata (see Section IV-C).
+
+\author{Piyush,~Aditya,~Amogh~\tbdnote{surname},~and~\tbdnote{supervisor}%
+\thanks{Manuscript received \tbd; revised \tbd.}%
+\thanks{The authors are with the Department of Computer Science and Engineering, National Institute of Technology Delhi, Delhi, India (e-mail: \tbd).}}
+
+\markboth{Draft for internal review, v1.0}{Piyush \MakeLowercase{\textit{et al.}}: Federated multi-task learning for neonatal HIE}
+
+\maketitle
+
+\begin{abstract}
+Automatic lesion segmentation on diffusion MRI could make the assessment of neonatal hypoxic-ischemic encephalopathy (HIE) faster and less reader-dependent, but neonatal MRI is sensitive health data that rarely leaves the hospital, and the public BONBID-HIE cohort is heterogeneous in matrix size, slice thickness and scanner model. The research studies a federated multi-task network, a three-dimensional Swin transformer U-Net with a clinical-variable branch, that predicts the lesion mask, an ordinal severity grade and a risk score from apparent diffusion coefficient (ADC) and Z-score ADC maps. Three simulated clients are defined by acquisition protocol, and FedAvg, FedBN and FedProx are compared on a held-out cohort of 21 patients. Dice, sensitivity and specificity are reported together with severity and risk accuracy, the results are broken down by client and lesion size, and the trade-off between FedBN and FedProx is analysed explicitly, including the uncertainty that a test set of this size leaves. \tbdnote{One sentence stating the main finding once the final, frozen-split results exist.} The client definition is also audited against the scanner metadata shipped with the dataset, and the system is compared with published HIE segmentation and outcome-prediction work along twenty-five capabilities.
+\end{abstract}
+
+\begin{IEEEkeywords}
+hypoxic-ischemic encephalopathy, federated learning, multi-task learning, Swin transformer, FedBN, FedProx, lesion segmentation
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------
+\section{Introduction}
+\IEEEPARstart{N}{eonatal} encephalopathy after perinatal oxygen deprivation remains a leading cause of death and lifelong disability in young children; the Global Burden of Disease 2021 analysis puts the toll at several hundred thousand deaths a year~\cite{tan2025gbd}. \todo{Check the exact figure and wording against Tan et al.; the number was copied from a secondary source.} Therapeutic hypothermia has lowered mortality and morbidity, yet a large share of treated infants still die or develop neurocognitive deficits by two years of age~\cite{jacobs2013cooling,bonbid2023web}. Magnetic resonance imaging is the reference tool for judging the extent of injury and for prognosis~\cite{rutherford2010}, but reading these scans is slow and subjective: two experienced readers who marked injury on the same 20 diffusion-weighted scans reached a median F1 score of only 0.56 against each other~\cite{murphy2017}.
+
+Automatic lesion segmentation is an obvious response, and a difficult one. HIE lesions are often small, scattered and low in contrast. In the public training cases of BONBID-HIE, 44 of 85 lesions occupy less than 1\,\% of the brain and seven patients have no annotated lesion (Section~\ref{sec:data}); the challenge organizers note that U-Net-type models had stayed around a Dice of 0.5 on this disease, against values above 0.8 for brain tumours~\cite{bonbid2023web}. Published HIE segmentation work trains one model on pooled data~\cite{bao2025paradise,usman2025,rao2026,chandran2026}. Pooling is exactly what a hospital network usually cannot do with neonatal MRI. Federated learning (FL) trains a shared model while the images stay at their site~\cite{mcmahan2017,rieke2020}, and it has worked for brain-tumour segmentation~\cite{sheller2020,pati2022}. In the HIE setting it raises a specific difficulty: acquisition differs between sites in matrix size, slice thickness and field strength, and plain averaging of all parameters can hurt every client~\cite{li2021fedbn,kairouz2021}.
+
+Clinicians also need more than a mask. They want a severity grade and an estimate of risk. Published HIE pipelines obtain these in a second stage from lesion features and clinical variables~\cite{chandran2026}; the research instead trains one network on all three outputs. This invites a particular danger, circularity between labels and inputs, which is discussed openly in Sections~\ref{sec:multitask} and~\ref{sec:discussion}.
+
+The paper reports the current state of that work. It is a preliminary study on a single data split, which is stated wherever a number is shown. The contributions of the research are:
+\begin{enumerate}
+\item A federated multi-task framework for HIE (lesion mask, ordinal severity, risk) with acquisition-protocol clients, comparing FedAvg, FedBN and FedProx.
+\item A trade-off analysis of FedBN and FedProx that reports the uncertainty left by a 21-patient test cohort.
+\item A capability-by-capability comparison with published HIE work.
+\end{enumerate}
+
+The rest of the paper is organized as follows. Section~\ref{sec:background} gives the clinical and imaging background, Section~\ref{sec:related} the related work, Section~\ref{sec:data} the data and the client construction, Section~\ref{sec:methods} the model and the federated algorithms, Section~\ref{sec:protocol} the evaluation protocol, Section~\ref{sec:exp} the results, Section~\ref{sec:tradeoff} the FedBN--FedProx trade-off, Section~\ref{sec:compare} the comparison with other work, and Sections~\ref{sec:discussion} and~\ref{sec:conclusion} the limitations and conclusions.
+
+% ---------------------------------------------------------------------
+\section{Clinical and Imaging Background}
+\label{sec:background}
+The paper builds on three products of diffusion MRI: the ADC map, its atlas-normalized counterpart and the manual lesion label. Their properties explain both the model inputs and the choice of metrics used later.
+
+Diffusion-weighted imaging is sensitive to the early, cytotoxic phase of injury, when water movement in the affected tissue becomes restricted. The apparent diffusion coefficient (ADC) map derived from it quantifies this movement voxel by voxel, and the degree of ADC reduction has been related to the severity of injury~\cite{rao2026}. Absolute ADC values vary with brain region and postnatal age, so a fixed threshold is a poor lesion detector. A common remedy is to compare each infant with a normative atlas of healthy neonates and express the deviation as a Z-score, $z(u)=\bigl(y(u)-\mu(v)\bigr)/\sigma(v)$, where $y(u)$ is the patient's ADC at voxel $u$ and $\mu(v)$, $\sigma(v)$ are the atlas mean and standard deviation at the corresponding location $v$~\cite{rao2026}. The resulting Z-ADC map highlights regions that are abnormal for their location. The two maps carry related but not identical information, and all models in this paper receive both.
+
+Manual delineation of the lesions is the reference for training and evaluation, but it is expensive and, as the reader agreement quoted above suggests, far from unambiguous~\cite{murphy2017}. This makes the choice of metric consequential: overlap measures such as Dice reward large lesions, whereas boundary-based measures such as the mean average surface distance penalize a few distant false positives heavily (Section~\ref{sec:protocol}).
+
+% ---------------------------------------------------------------------
+\section{Related Work}
+\label{sec:related}
+
+\subsection{HIE-Specific Methods}
+\emph{Segmentation of HIE lesions.} Before public data existed, injury quantification in neonatal diffusion MRI relied on voxel-wise classifiers and hand-crafted features; one approach classified overlapping $5\times5$ patches of ADC and Z-ADC with a random forest~\cite{murphy2017,rao2026}. \todo{Check that the random-forest approach in~\cite{rao2026} is the dataset authors' earlier work and cite that paper instead.}
+
+The release of BONBID-HIE changed this. The 2023 challenge, held with MICCAI, received 14 submitted algorithms, ranked by the mean of per-case ranks on Dice, MASD and NSD, with separate leaderboards for methods that used only the supplied training data and for those that used pretrained models or external data~\cite{bao2025challenge,bonbid2023web}. One team reported that heavy data augmentation raised Dice by more than 0.2 over its own baseline~\cite{wodzinski2025}, which says as much about how weak untuned baselines are on this task as about augmentation itself. \todo{Add two or three further challenge-proceedings papers after reading them; at present only~\cite{wodzinski2025} has been checked.}
+
+Later work concentrated on class imbalance and on the network design. Usman et al.\ trained a 3D U-Net on the public data and compared Dice, Dice-Focal, Tversky and Hausdorff-distance losses and two compound losses; the compound losses were better than the single ones, with a Tversky--Hausdorff combination giving the best Dice and NSD and a Dice-Focal--Hausdorff combination the lowest surface distance~\cite{usman2025}. Rao et al.\ took the opposite route to computational cost: a 2D U-Net++ with an Inception-v4 encoder and channel-spatial attention, taking ADC and Z-ADC as input and trained with a loss that combines Tversky, log-Hausdorff and focal terms; they report a Dice of 0.606, a MASD of 2.65\,mm and an NSD of 0.748 and describe the result as competitive with 3D models~\cite{rao2026}. The dataset group's own network, PARADISE, adapts personalized and regional information to the disease and is evaluated on the same data~\cite{bao2025paradise}. \todo{Read the PARADISE paper and describe its mechanism in one precise sentence; the current wording is from its title only.}
+
+Chandran and Reghunath use a 2.5D residual network on ADC and Z-ADC, stacking each slice with its neighbours, followed by gradient-boosted classification of severity from lesion features and clinical variables; they report a Dice of 0.758 on the challenge test set and a severity accuracy of 88.64\,\%~\cite{chandran2026}, and an earlier conference version of the same work a Dice of 0.749~\cite{chandran2025indicon}. This is the pipeline reproduced for the first of the three models of the research.
+
+What these studies do not provide is a like-for-like comparison. They use different splits, different input representations (2D, 2.5D, 3D), different losses, and different metric grids, and most report a single run on a single split. Reported Dice values range from about 0.5 to above 0.7, but the difference between a 0.61 and a 0.76 may owe more to the evaluation than to the network.
+
+\emph{Severity, outcome and multimodal models.} Beyond lesion segmentation, deep learning has been applied to grading HIE from neonatal EEG~\cite{raurale2021} and to predicting two-year outcome from multisequence MRI combined with basic clinical variables~\cite{lew2024}; a further study predicts neurodevelopmental outcome from MRI-derived features with machine learning~\cite{lewis2025}. Chandran and Reghunath predict a three-level severity from lesion features and clinical metadata~\cite{chandran2026}. A recurring methodological concern in this setting is circularity: if the severity label is defined from variables that are also given to the model, the reported accuracy measures how well the model reconstructs the labelling rule. \todo{Add one or two more outcome-prediction references after reading them, and state how the labels in the multi-task experiment were defined.}
+
+\subsection{General Segmentation Methodology}
+\emph{Class imbalance and small-lesion losses.} Dice loss~\cite{milletari2016vnet} and its generalized, class-weighted form~\cite{sudre2017} are the standard answer to foreground--background imbalance, and the combination of Dice with cross-entropy is the default in many pipelines, including nnU-Net~\cite{isensee2021}. The Tversky loss lets the user trade false positives against false negatives~\cite{salehi2017}, the focal loss down-weights easy voxels~\cite{lin2017focal}, and boundary or Hausdorff-distance losses add a surface term~\cite{kervadec2021,karimi2020}. For tiny lesions all of these are fragile: when the target contains a few dozen voxels, the Dice term of a batch is dominated by the few batches that contain a lesion at all. The research deliberately keeps the loss fixed (binary cross-entropy plus Dice, as in the reproduced pipeline) so that the architecture is the only thing that changes; the loss is a separate axis that is not explored.
+
+\emph{Convolutional and transformer backbones.} The U-Net~\cite{ronneberger2015} and its 3D counterpart~\cite{cicek2016} remain the reference architectures, with residual encoders~\cite{he2016,myronenko2019} and nested skip connections~\cite{zhou2018unetpp} as common refinements. nnU-Net showed that a plain U-Net with carefully automated configuration of preprocessing, patch size, batch size and training schedule matches or beats many bespoke designs across a large set of tasks~\cite{isensee2021}. Transformer encoders entered medical segmentation with TransUNet~\cite{chen2021transunet}, and shifted-window attention~\cite{liu2021swin} was adopted in Swin-Unet~\cite{cao2021swinunet}, UNETR~\cite{hatamizadeh2022unetr} and Swin UNETR~\cite{hatamizadeh2022}. ConvNeXt-style convolutional networks such as MedNeXt~\cite{roy2023mednext} were proposed as a way to obtain the scaling properties of transformers without attention.
+
+The relative merit of these families is contested. A large benchmark that took care to configure baselines properly found that CNN-based U-Nets, in the nnU-Net framework and scaled to available hardware, remained state of the art, and that many claims of superiority for newer architectures did not survive stronger baselines~\cite{isensee2024revisited}. Their observations come mainly from large 3D datasets; whether they carry over to a cohort of 85 patients with sub-percent lesions is an open question, and one reason for the comparison. A transformer trained from scratch on a few dozen volumes may well be at a disadvantage, but the research treats this as an empirical question and does not assume the outcome.
+
+\emph{2.5D inputs.} Presenting a 2D network with a short stack of neighbouring slices is an old idea for adding through-plane context at a fraction of the memory cost of a 3D network~\cite{roth2014}. It suits data such as BONBID-HIE, where through-plane spacing is several times coarser than in-plane spacing (Section~\ref{sec:data}) and a 3D receptive field would mix very unequal physical distances. The price is that the network cannot model long-range context between slices and that every slice must be processed separately at inference.
+
+\emph{Multi-task and ordinal learning.} Jointly learned tasks share a representation; because their losses differ in scale, Kendall et al.\ weight them by learned homoscedastic uncertainty~\cite{kendall2018}. Ordered classes such as mild, moderate and severe are commonly modelled with rank-consistent ordinal heads such as CORAL~\cite{cao2020coral}. \todo{Confirm which of the two loss formulations in the internal reports (uncertainty weighting or an equal-weight sum) produced the reported results.}
+
+\emph{Saliency.} Gradient-based class-activation maps~\cite{selvaraju2017gradcam} were used for HIE segmentation by Chandran and Reghunath~\cite{chandran2026}. Eigen-CAM avoids gradients and projects activations onto their first principal component~\cite{muhammad2020eigencam}; it is class-agnostic and, at a low-resolution bottleneck, coarse. It is used only as a prototype (Section~\ref{sec:discussion}).
+
+\emph{Evaluation practice.} Metric choice and validation design have received much attention. Reviews of metric pitfalls~\cite{reinke2024pitfalls} and recommendations for choosing metrics~\cite{maierhein2024metrics} stress that overlap-only reporting hides boundary errors, that empty reference or prediction masks need explicit handling, and that per-case values should be kept before aggregation; the surface-based normalized surface Dice~\cite{nikolov2021} and the distance metrics described by Taha and Hanbury~\cite{taha2015} are the usual complements to Dice~\cite{dice1945}. Challenge rankings can be unstable and should be read with care when test sets are small~\cite{maierhein2018rankings}, and the BONBID-HIE test set has 44 cases. On the validation side, patient-level separation of training and test data, and selection of models without the test fold, are basic requirements that are still violated often enough in medical imaging to be listed among its methodological failures~\cite{varoquaux2022}; selecting hyper-parameters or checkpoints on the same data used for the final estimate biases that estimate upwards~\cite{cawley2010}. Where several models are compared on the same patients, paired non-parametric tests are appropriate~\cite{demsar2006,wilcoxon1945}. The protocol of the research (Section~\ref{sec:protocol}) is built around these points.
+
+\subsection{Federated Learning}
+\emph{Heterogeneity between clients.} Federated averaging (FedAvg) alternates local training at each client with a data-size-weighted average of the weights at a server~\cite{mcmahan2017}. When client data are not identically distributed, local updates drift apart. FedProx adds a proximal term that keeps local weights close to the current global model~\cite{li2020fedprox}. For feature-shift heterogeneity, where clients differ in image statistics rather than in labels, FedBN keeps the batch-normalization parameters local and averages the rest, and was shown to beat FedAvg when client feature distributions differ~\cite{li2021fedbn}; SiloBN follows the same idea for histopathology from different centres~\cite{andreux2020silobn}, and FedDG targets generalization to unseen sites by exchanging frequency-space information~\cite{liu2021feddg}. Surveys cover communication cost, personalization and privacy~\cite{kairouz2021,rieke2020}. The concern is concrete in infant brain MRI: the iSeg-2019 challenge reported that models validated on data from the training site lost accuracy on other sites, with manufacturer, field strength and acquisition protocol named as causes~\cite{iseg2019}, and a recent unified adaptation framework treats cross-site and cross-age shift for infant MRI in centralised, federated and test-time settings~\cite{zhang2024mapseg}.
+
+Two caveats matter here. First, FedBN was designed for batch normalization, whereas Swin transformers use layer normalization and convolutional decoders typically use instance normalization; neither keeps running statistics, so ``local normalization'' means keeping the learned scale and shift on the client. Whether that still helps under feature shift is an empirical question. Second, sharing weights is not a formal privacy guarantee, because gradients can leak training samples~\cite{zhu2019leakage}; differential privacy or secure aggregation would be needed for one, and the research implements neither.
+
+\emph{Federated learning in medical imaging.} Sheller et al.\ trained brain-tumour segmentation across institutions without sharing data and came close to centralised accuracy~\cite{sheller2020}; the FeTS study extended this to a large international federation for glioblastoma boundary detection~\cite{pati2022}, and Dou et al.\ validated federated COVID-19 CT detection across countries~\cite{dou2021covid}. No federated study on BONBID-HIE or on neonatal HIE lesion segmentation was found in the literature search of the research (Section~\ref{sec:compare}), but unpublished work cannot be excluded.
+
+
+% ---------------------------------------------------------------------
+\section{Data and Client Construction}
+\label{sec:data}
+\subsection{BONBID-HIE}
+BONBID-HIE contains diffusion MRI from 133 neonates with expert lesion annotations, split by the data providers into 85 training, 4 validation and 44 test cases~\cite{bao2025bonbid,bao2024zenodo}. The test labels are held back by the challenge organizers. Only the 85 public training cases are used; the official validation and test cases are never used for training, selection or tuning. Each case provides a skull-stripped \adc{} map and a \zadc{} map, a voxel-wise Z-score of \adc{} against a normative atlas, smoothed and clipped at $\pm10$, with lesions annotated as a binary mask on the \adc{} grid. Lesion size is measured as the percentage of voxels inside the skull-stripped brain; 44 of the 85 cases fall below 1\,\%, 12 between 1 and 5\,\% and 22 above 5\,\%, and seven have no lesion. Voxel spacing varies widely (in-plane 0.62 to 2.0\,mm, slice thickness 2.0 to 6.0\,mm). \todo{Confirm these ranges against dataset\_inventory.csv of the benchmark notebooks.}
+
+\subsection{Severity and risk labels}
+\label{sec:labels}
+The public clinical spreadsheet contains maternal and neonatal variables (gestational age, birth weight, Apgar scores, lowest pH, seizures, hypothermia and others), scanner metadata and lesion statistics. It contains \emph{no} HIE severity grade and \emph{no} follow-up outcome. The severity grade and the risk label used in the experiments are therefore derived labels. \tbdnote{State exactly how the three severity grades and the binary ``adverse'' label were derived (which variables, which thresholds), and which of those variables are also inputs to the clinical branch. The internal reports name eight clinical variables in one place and four in another.} In the per-patient results of the pilot, the ``adverse'' label coincides with the \emph{severe} class in every one of the 21 test patients (Appendix~\ref{app:patients}), and severity itself follows lesion volume closely. For this reason the third output is called a \emph{risk score for the severe class} and is not described as a two-year neurodevelopmental outcome; no such outcome exists in the data used. A binary two-year outcome label does exist in the data released for the second BONBID-HIE challenge, whose outcome track uses MGH and BCH data with labels on Zenodo (record 13690270)~\cite{bonbid2024web}, and the source clinical database was built to contain outcomes at two years~\cite{weiss2019}. \todo{Check whether the 85 public cases are covered by the 2024 outcome labels (by patient identifier); if so, the risk head can be trained on a real outcome and the wording above becomes obsolete.}
+
+\subsection{Clients: an audit of the vendor assumption}
+\label{sec:clients}
+The federation has three clients. Internal reports described them as GE 1.5\,T, Siemens 3.0\,T and Philips. Checking this against the scanner metadata in the clinical spreadsheet shows that the dataset contains two vendors, not three: 31 patients were scanned on a GE SIGNA 1.5\,T and 54 on Siemens 3\,T systems (29 TrioTim, 18 Prisma\_fit, 7 Skyra); \emph{no patient was scanned on a Philips system}. The three groups used so far were obtained by in-plane matrix size, and Table~\ref{tab:clients} gives their true composition. The reported ``GE'' group (matrix $128\times128$) is mostly Siemens TrioTim data, the reported ``Siemens'' group ($256\times256$) consists entirely of GE SIGNA data, and the reported ``Philips'' group ($160\times160$) is Siemens Prisma\_fit and Skyra data.
+\begin{table}[t]
+\caption{Composition of the three clients, from the scanner metadata and image headers of the 85 public cases, and the label used for each in earlier internal reports.}
+\label{tab:clients}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{clp{0.27\columnwidth}ccc}
+\toprule
+Client & Matrix, $n$ & Scanners (verified) & In-plane (mm) & Slice (mm) & Earlier label \\
+\midrule
+C1 & $128^2$, 34 & TrioTim 3T (29), SIGNA 1.5T (5) & 1.25--2.00 & 2.0--4.0 & GE 1.5T \\
+C2 & $256^2$, 26 & SIGNA 1.5T (26) & 0.62--0.86 & 2.2--6.0 & Siemens 3T \\
+C3 & $160^2$, 25 & Prisma\_fit 3T (18), Skyra 3T (7) & 1.31--1.38 & 4.8--6.0 & Philips \\
+\bottomrule
+\end{tabular}
+\end{table}
+The groups are still genuine acquisition-protocol clients, since they differ in resolution, slice thickness and, partly, field strength, so the federation is a meaningful feature-shift experiment. They are not vendor clients, and every statement about vendor effects in the internal reports is unsupported. A defensible vendor-aware alternative is to form clients from the metadata directly: GE SIGNA 1.5\,T (31), Siemens TrioTim 3\,T (29) and Siemens Prisma\_fit and Skyra 3\,T (25). \todo{Decide between relabelling the current clients as acquisition-protocol clients (results unchanged) and rebuilding the federation from metadata (results must be re-run).}
+
+% ---------------------------------------------------------------------
+\section{Methods}
+\label{sec:methods}
+\subsection{Preprocessing}
+Preprocessing is deterministic and computed per patient; no statistic is pooled across patients, which matters both for leakage control and for federated deployment, where no site may see another site's data. Volumes are resampled to a common spacing, the \adc{} channel is clipped to robust percentiles of the brain voxels and standardized, \zadc{} is clipped at $\pm10$ and scaled, the volume is cropped to the brain bounding box, and training uses random patches centred on lesions in two of three draws. \todo{State the input channels used for the reported federated results. The mid-semester report lists two channels (\adc{}, \zadc{}); the later 15-round report lists three, adding a binary prior map $Z<-2$, and a 64.4\,M-parameter model with feature size 48. The two protocols must not be mixed in one table. A three-channel input of this kind (\adc{}, \zadc{}, $\zadc{}<-2$) has precedent in the 2D network of~\cite{rao2026}.}
+
+\subsection{Multi-task network}
+\label{sec:multitask}
+The network is a three-dimensional Swin UNETR~\cite{hatamizadeh2022} with four Swin stages of two, two, six and two blocks (3, 6, 12 and 24 attention heads, feature size 48), a convolutional decoder with skip connections and a $1{\times}1{\times}1$ convolution that outputs the lesion logit. A vector of clinical variables is embedded and fused with the bottleneck tokens by cross-attention, and two heads predict an ordinal severity grade with a rank-consistent loss~\cite{cao2020coral} and the binary risk score. The model has \prel{64.38}\,M parameters. \todo{List the clinical variables, the embedding, the heads and the exact loss. If any variable defines the severity or risk label, the two classification heads are circular and the clinical branch must be ablated (Section~\ref{sec:discussion}).}
+
+The training objective combines a soft Dice plus cross-entropy segmentation loss $\mathcal{L}_{\mathrm{seg}}$ with the two classification losses, either with learned homoscedastic-uncertainty weights~\cite{kendall2018},
+\begin{equation}
+\mathcal{L}=\sum_{i\in\{\mathrm{seg},\mathrm{sev},\mathrm{risk}\}}\Bigl(\tfrac12 e^{-s_i}\mathcal{L}_i+\tfrac12 s_i\Bigr),
+\end{equation}
+where $s_i=\log\sigma_i^2$ is learned, or with equal weights.
+
+\subsection{Federated algorithms}
+Let there be $K=3$ clients with $N_k$ local training patients, $N=\sum_k N_k$, and let $p_k=N_k/N$. In round $t$ the server sends the global weights $w^t$, each client minimises its local objective for $E$ epochs, and the server aggregates.
+
+\emph{FedAvg} minimises $F_k(w)=\mathbb{E}_{(x,y)\sim D_k}\,\mathcal{L}\bigl(f_w(x),y\bigr)$ locally and sets $w^{t+1}=\sum_k p_k w_k^{t+1}$, averaging all weights.
+
+\emph{FedBN} splits the parameters of client $k$ into shared weights $w$ and local normalization parameters $n_k$ (layer- and instance-normalization scale and shift). Only $w$ is averaged,
+\begin{equation}
+w^{t+1}=\sum_{k=1}^{K}p_k\,w_k^{t+1},\qquad n_k^{t+1}=n_k^{t,E}\ \text{(not communicated)}.
+\end{equation}
+A new patient is routed to the normalization set of its own client at inference, so FedBN does not produce one deployable global model.
+
+\emph{FedProx} adds a proximal term to the local objective,
+\begin{equation}
+\min_w\ F_k(w)+\frac{\mu}{2}\,\lVert w-w^t\rVert^2,
+\end{equation}
+with $\mu=0.01$, and aggregates as FedAvg. It yields a single global model. Note that the three algorithms were run as separate experiments; the combination ``FedProx with local normalization'' was not run and is not evaluated here.
+
+All three use \prel{15} communication rounds on the same client split. \tbdnote{Local epochs $E$, local optimizer, learning rate, batch size and patch size.} The federation is simulated on one NVIDIA RTX A6000 (48\,GB); clients are separate processes that never read each other's data.
+
+\subsection{Post-processing}
+Predicted masks are optionally filtered by removing connected components smaller than 50 voxels. \todo{The pilot report applies this filter to the FedProx results. State whether it was applied to FedAvg and FedBN as well. If it was not, the algorithms are not compared on equal terms (Section~\ref{sec:tradeoff}).}
+
+% ---------------------------------------------------------------------
+\section{Evaluation Protocol}
+\label{sec:protocol}
+\subsection{Split and model selection}
+Patients are split by client into local training sets (26, 19 and 19 patients) and a pooled test cohort of 21 patients (8, 7 and 6 per client). The test cohort is never used for local training. \todo{Describe how the 21 test patients were drawn (random seed, stratification by lesion size or severity) and freeze the split with a hash, as the benchmark notebooks do for the centralised folds. The two federated reports in hand use \emph{different} 21-patient test sets: only 6 of the patients appear in both, so a 5-round run on one set and a 15-round run on the other cannot be compared.} The server evaluates the global model on the test cohort after every round for monitoring. Because the number of rounds, the proximal weight and the component filter were fixed after such monitoring, the reported numbers are optimistic until these choices are made on a separate validation split. \todo{Hold out an inner validation set per client and re-run.}
+
+\subsection{Metrics}
+Per patient, Dice, intersection over union, sensitivity and specificity are computed on the native grid; surface metrics (MASD and NSD at 2\,mm~\cite{nikolov2021}) are reported for the centralised baselines and are still missing for the federated runs. Specificity is computed over the whole volume and is close to one for any reasonable model, so its complement, the false-positive rate, is also examined. Lesion-free patients have an undefined Dice. The pilot reports score them by convention (Dice 0 when anything is predicted, 1 when nothing is); this lets one patient add a full point to a sum, and the mean over patients with a lesion is therefore reported next to the convention-based mean. Severity and risk are reported as accuracy with exact (Clopper--Pearson) 95\,\% intervals and against the majority-class baseline.
+
+\subsection{Fragility of the Dice Metric on Small Lesions}
+\label{sec:dicefragile}
+It is often argued that Dice understates the clinical value of a model on very small lesions, because a boundary error of a voxel or two costs a large fraction of the overlap. The argument is correct in principle and worth quantifying. Table~\ref{tab:dicefrag} gives the Dice of an idealized spherical lesion (voxel volume 0.01\,mL) when the prediction is the same sphere enlarged by a given margin, or shifted.
+\begin{table}[t]
+\caption{Dice of an idealized spherical lesion (voxel volume 0.01\,mL; radius in voxels) when the prediction is enlarged by a margin or shifted; simulation, not data.}
+\label{tab:dicefrag}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{rrrccc}
+\toprule
+mL & Voxels & Radius & $+1$ vox. & $+1.5$ vox. & Shift 1.5 \\
+\midrule
+0.3 & 30 & 1.9 & 0.450 & 0.273 & 0.509 \\
+1 & 100 & 2.9 & 0.541 & 0.406 & 0.631 \\
+10 & 1\,000 & 6.2 & 0.794 & 0.691 & 0.822 \\
+100 & 10\,000 & 13.4 & 0.885 & 0.844 & 0.916 \\
+430 & 43\,000 & 21.7 & 0.933 & 0.900 & 0.948 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Two points follow. A 1.5-voxel error costs a 0.3\,mL lesion about three quarters of its Dice and a 430\,mL lesion about a tenth, so pooled means are dominated by the small cases, and a surface-based or size-stratified view is the right complement. But the same table limits the argument: even a 430\,mL lesion loses 5 to 10 points of Dice to a 1.5-voxel error, not the fraction of a point that is sometimes claimed, and the over-segmentation observed on the smallest lesions is far larger than a boundary error. In the 0--1\,mL group the predicted volume is about eight millilitres against 0.45\,mL of ground truth (Table~\ref{tab:size}); this corresponds to a radius 2.6 times that of the lesion, not a margin of one or two voxels. The small-lesion Dice therefore reflects a real over-segmentation as well as a metric effect.
+
+% ---------------------------------------------------------------------
+\section{Results}
+\label{sec:exp}
+\todo{Every orange number in this section comes from internal pilot reports on a single split. Treat them as placeholders for results from a frozen, validation-protected protocol. Section~\ref{sec:clients} explains why the vendor labels of those reports were replaced by client labels C1 to C3.}
+
+\subsection{Centralised baselines (context only)}
+Table~\ref{tab:central} gives the centralised single-task and multi-task pilots on one fold of the leakage-safe benchmark (17 held-out patients, 15 with a lesion, short schedules). They use a different test set from the federated runs and are shown for orientation only.
+\begin{table}[t]
+\caption{Centralised pilot, fold~1 (17 patients). \textbf{Preliminary}; different test set from Table~\ref{tab:fed}.}
+\label{tab:central}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
+\toprule
+Model & Params (M) & Dice $\uparrow$ & Sens. & MASD (mm) $\downarrow$ & NSD@2 $\uparrow$ \\
+\midrule
+SegResNet (3D) & \prel{4.70} & \prel{0.173 $\pm$ 0.230} & \prel{0.161} & \prel{13.09} & \prel{0.212} \\
+Swin UNETR & \prel{15.70} & \prel{0.410 $\pm$ 0.231} & \prel{0.618} & \prel{4.66} & \prel{0.554} \\
+nnU-Net v2 & \prel{48.76} & \prel{0.515 $\pm$ 0.250} & \prel{0.510} & \prel{3.55} & \prel{0.648} \\
+Multi-task Swin & \prel{64.38} & \prel{0.253 $\pm$ 0.227} & \prel{0.660} & \prel{14.45} & \prel{0.400} \\
+\bottomrule
+\end{tabular}
+\end{table}
+\todo{The pilot SegResNet is a 3D network, not the 2.5D SegResNet of~\cite{chandran2026} (about 8\,M parameters, reported Dice 0.758 under its own protocol); its Dice of 0.17 most likely reflects a short schedule and must not be presented as the published method's performance.}
+
+\subsection{Federated algorithms}
+Table~\ref{tab:fed} compares FedAvg, FedBN and FedProx after 15 rounds on the 21-patient pooled test cohort. Dice is the convention-based mean over all 21 patients (Section~\ref{sec:protocol}); accuracies are counts out of 21.
+\begin{table}[t]
+\caption{Federated algorithms after 15 rounds, 21 test patients. \textbf{Preliminary}. Severity and risk majority-class baselines are 7/21 and 14/21.}
+\label{tab:fed}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lccccc}
+\toprule
+Algorithm & Dice $\pm$ SD & Sens. & Spec. & Severity & Risk \\
+\midrule
+FedAvg & \prel{0.461 $\pm$ 0.305} & \prel{0.475} & \prel{0.9949} & \prel{13/21} & \prel{19/21} \\
+FedBN & \prel{0.447 $\pm$ 0.271} & \prel{0.579} & \prel{0.9965} & \prel{14/21} & \prel{20/21} \\
+FedProx ($\mu{=}0.01$)$^\dagger$ & \prel{0.413 $\pm$ 0.295} & \prel{0.744} & \prel{0.9929} & \prel{17/21} & \prel{19/21} \\
+\bottomrule
+\multicolumn{6}{l}{$^\dagger$ with the 50-voxel component filter; see Section~\ref{sec:tradeoff}.}
+\end{tabular}
+\end{table}
+The three Dice values are within a few hundredths of each other while the standard deviations are about 0.3, so the data cannot rank the algorithms on overlap. Section~\ref{sec:tradeoff} quantifies this.
+
+\subsection{Results by client}
+\begin{table}[t]
+\caption{Mean Dice by client and algorithm (convention-based mean). \textbf{Preliminary}.}
+\label{tab:client}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Client (test $n$) & FedAvg & FedBN & FedProx$^\dagger$ \\
+\midrule
+C1, $128^2$ (8) & \prel{0.406 $\pm$ 0.248} & \prel{0.543 $\pm$ 0.272} & \prel{0.430 $\pm$ 0.231} \\
+C2, $256^2$ (7) & \prel{0.680 $\pm$ 0.301} & \prel{0.480 $\pm$ 0.231} & \prel{0.544 $\pm$ 0.334} \\
+C3, $160^2$ (6) & \prel{0.277 $\pm$ 0.232} & \prel{0.279 $\pm$ 0.240} & \prel{0.237 $\pm$ 0.233} \\
+\bottomrule
+\end{tabular}
+\end{table}
+The best algorithm differs by client (FedBN on C1 and C3, FedAvg on C2) and the per-client samples are 6 to 8 patients. C3, the group with the thickest slices (4.8 to 6.0\,mm) and the fewest test patients, has the lowest Dice under every algorithm. The earlier claims that scanner vendor or through-plane thickness \emph{drives} these differences cannot be drawn from six to eight patients per client.
+
+\subsection{Effect of lesion size}
+Table~\ref{tab:size} recomputes the stratification from the per-patient FedProx results (Appendix~\ref{app:patients}) using the ground-truth lesion volume in millilitres. The size table in the pilot report does not reproduce from its own per-patient table for the two smallest groups; the groups with more than 10\,mL do. \todo{Replace by the challenge convention (percentage of brain volume) once the brain masks are available for the test patients.}
+\begin{table}[t]
+\caption{FedProx performance by ground-truth lesion volume, recomputed from the 21 per-patient results. \textbf{Preliminary}.}
+\label{tab:size}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{lccccc}
+\toprule
+Volume & $n$ & GT (mL) & Pred. (mL) & Dice raw & Dice filtered \\
+\midrule
+None & 3 & 0.0 & \prel{2.5} & \prel{0.000} & \prel{0.333$^\ddagger$} \\
+$0$--$1$\,mL & 2 & 0.45 & \prel{8.05} & \prel{0.151} & \prel{0.289} \\
+$1$--$10$\,mL & 7 & 3.6 & \prel{14.9} & \prel{0.223} & \prel{0.289} \\
+$10$--$50$\,mL & 3 & 31.6 & \prel{50.9} & \prel{0.550} & \prel{0.549} \\
+$>50$\,mL & 6 & 587.5 & \prel{367.7} & \prel{0.569} & \prel{0.571} \\
+\bottomrule
+\multicolumn{6}{l}{$^\ddagger$ one patient scores 1.0 by convention (nothing predicted).}
+\end{tabular}
+\end{table}
+Dice rises with lesion burden (Spearman $\rho=0.48$ over the 18 patients with a lesion, $p=0.045$). Small lesions are over-segmented (predicted volume 8\,mL against 0.45\,mL in the smallest group), large lesions under-segmented (368\,mL against 588\,mL), which is the usual picture for models trained with overlap losses on extreme imbalance. The filter helps mostly in the small groups, where it removes isolated false-positive components, and not at all above 10\,mL.
+
+\subsection{Severity and risk}
+\begin{table}[t]
+\caption{Severity confusion matrix of FedProx on the 21 test patients (rows true, columns predicted). \textbf{Preliminary}.}
+\label{tab:conf}
+\centering
+\footnotesize
+\begin{tabular}{lccc}
+\toprule
+ & Mild & Moderate & Severe \\
+\midrule
+Mild (7) & \prel{4} & \prel{3} & \prel{0} \\
+Moderate (7) & \prel{0} & \prel{7} & \prel{0} \\
+Severe (7) & \prel{0} & \prel{1} & \prel{6} \\
+\bottomrule
+\end{tabular}
+\end{table}
+FedProx grades 17 of 21 patients correctly (accuracy 0.81, exact 95\,\% interval 0.58 to 0.95; majority baseline 0.33). No patient is graded two classes away, and macro-averaged recall is 0.81 (mild 0.57, moderate 1.00, severe 0.86). The risk output flags 5 of the 7 severe patients and no other, giving 19/21 correct. This output separates its two groups almost perfectly (predicted risk 1.6 to 1.9\,\% for most non-severe patients and 90.4 to 91.4\,\% for most severe ones), and the lesion mask is not what drives it: patient MGHNICU\_105 has a Dice of 0.003 (predicted 1.7\,mL against a true 1310\,mL) yet is graded severe with 90.4\,\% risk. Both observations point to the clinical branch, not the image, carrying the classification, which is what one would expect if the labels were defined from clinical variables (Section~\ref{sec:labels}). These accuracies therefore say little about imaging-based prognosis.
+
+% ---------------------------------------------------------------------
+\section{FedBN versus FedProx: a trade-off analysis}
+\label{sec:tradeoff}
+Table~\ref{tab:trade} sets the two algorithms side by side. The question is not which one is better, which the data cannot decide, but what each one buys and costs.
+\begin{table*}[t]
+\caption{FedBN versus FedProx ($\mu=0.01$), 15 rounds, 21 test patients. Differences are FedProx minus FedBN. Intervals are 95\,\%; accuracy intervals are exact (Clopper--Pearson), Dice intervals use the reported SD and $t_{20}$. \textbf{Preliminary}.}
+\label{tab:trade}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.12\textwidth}p{0.11\textwidth}p{0.11\textwidth}p{0.08\textwidth}p{0.10\textwidth}p{0.34\textwidth}}
+\toprule
+Measure & FedBN & FedProx & Difference & Uncertainty & Reading \\
+\midrule
+Dice (mean over 21) & \prel{0.447} [0.32, 0.57] & \prel{0.413} [0.28, 0.55] & \prel{$-0.034$} & unpaired $z=0.39$ & Intervals overlap almost completely; no ranking possible. \\
+Sensitivity (recall) & \prel{0.579} & \prel{0.744} & \prel{$+0.165$} & SD not reported & Largest gap in the table; FedProx finds more of the lesion. \\
+Specificity & \prel{0.9965} & \prel{0.9929} & \prel{$-0.0036$} & -- & False-positive rate 0.0035 vs.\ 0.0071: FedProx makes about twice as many false-positive voxels. \\
+Severity accuracy & \prel{14/21 = 0.667} [0.43, 0.85] & \prel{17/21 = 0.810} [0.58, 0.95] & \prel{$+0.143$} & Fisher $p=0.48$ & Three patients; interval overlap; baseline 0.33. \\
+Risk accuracy & \prel{20/21 = 0.952} [0.76, 1.00] & \prel{19/21 = 0.905} [0.70, 0.99] & \prel{$-0.048$} & Fisher $p=1.0$ & One patient; baseline 0.67; label is the severe class. \\
+Deployment & per-client normalization set needed & single global model & -- & -- & FedBN cannot score a patient from an unseen site without choosing a normalization set. \\
+Extra hyper-parameter & none & $\mu$ (one value tried) & -- & -- & Sensitivity of FedProx to $\mu$ is untested. \\
+Communication per round & shared weights only & full model & -- & -- & Same order; FedBN sends slightly less. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\emph{What the numbers support.} FedProx moves the operating point towards recall: sensitivity rises by about 0.17 and severity accuracy by three patients, while the false-positive rate doubles and Dice does not improve. FedBN and FedAvg sit at lower recall and higher specificity. If the intended use is screening, where a missed lesion costs more than a false alarm, the FedProx direction is attractive; if the output feeds a volume measurement, where over-segmentation corrupts the number, the other direction is. This is a statement about the operating point, and a decision threshold or a size-aware loss could move a single model along the same curve, so it should not be read as an intrinsic property of the algorithms. \todo{Plot precision--recall curves for both models on the same patients before claiming a trade-off; one operating point per model cannot separate a different curve from a different threshold.}
+
+\emph{What the numbers do not support.} The Dice difference of $-0.034$ is a fraction of the sampling error ($\mathrm{SE}\approx0.087$). The severity gap of three patients and the risk gap of one patient are inside their intervals. No paired test is possible because per-patient results are available for FedProx only. The claim in the pilot report that FedProx ``eliminates client drift'' is not tested by any drift measurement, and the claim that FedBN ``maximizes prognostic generalization'' rests on one patient. Equally, no run combined FedProx with local normalization, so no statement can be made that such a combination is the best configuration.
+
+\emph{A confound.} The FedProx results include the 50-voxel component filter. On the 21 FedProx patients the filter raises the mean Dice from 0.330 to 0.413 (paired Wilcoxon $p=0.022$), so a filtered FedProx Dice of 0.413 corresponds to an \emph{unfiltered} value of 0.330, well below FedBN's 0.447 if FedBN was not filtered. The 0.083 gain is also larger than any difference between the algorithms. Until the filter is applied identically to all three, Dice and specificity comparisons are not valid, and sensitivity and specificity in particular depend on it.
+
+\emph{Round-to-round change is not an algorithm effect.} The pilot report attributes a rise in Dice from 0.305 to 0.413 to 15 rounds and FedProx. The two figures come from different test cohorts (only 6 of 21 patients in common), and one of them includes the filter. The accompanying round-wise table (global Dice 0.078 at round 1 to 0.348 at round 15) also still rises at the last round, so convergence has not been reached under either setting.
+
+\emph{Summary.} Table~\ref{tab:decision} turns the analysis into hypotheses to test with a frozen split, three or more seeds, matched post-processing and paired tests.
+\begin{table}[t]
+\caption{Provisional decision guide (hypotheses, not findings).}
+\label{tab:decision}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.38\columnwidth}p{0.52\columnwidth}}
+\toprule
+Priority & Direction suggested by the pilot \\
+\midrule
+Recall / screening & FedProx (higher sensitivity, more false positives) \\
+Low false-alarm rate & FedBN or FedAvg (higher specificity) \\
+Deployment at a new site & FedProx or FedAvg (one global model) \\
+Known, fixed set of sites & FedBN (local normalization possible) \\
+Volume estimation & none yet; all algorithms over-segment small and under-segment large lesions \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------
+\section{Comparison with Published HIE Work}
+\label{sec:compare}
+This section compares the proposed system with the closest published work along 25 capabilities. The following were read in full or in the parts that were available: Chandran and Reghunath~\cite{chandran2026} (full text), Rao et al.~\cite{rao2026} and Usman et al.~\cite{usman2025} (abstracts and summaries), the challenge overview and the dataset paper~\cite{bao2025challenge,bao2025bonbid} (summaries), and short descriptions of PARADISE~\cite{bao2025paradise}, the augmentation entry~\cite{wodzinski2025}, the SegResNet challenge entry~\cite{aydin2025} and AI-OPiNE~\cite{lew2024}. A tick (\yes) means the capability is provided \emph{and} reported; a circle (\part) means partial, preliminary or not validated; a question mark means that it could not be verified from the sources read; a blank means the work does not provide it or does not report it. A blank is therefore weaker than a ``no'', and the table should be read together with the notes below it. \todo{Before submission read each comparator in full and replace every question mark by a tick or a blank.}
+
+\begin{table*}[t]
+\caption{Capability comparison. \yes{} provided and reported; \part{} partial, preliminary or unvalidated; \unk{} could not be verified; blank: not provided or not reported. ``Proposed'' is the system of this research in its current, preliminary state.}
+\label{tab:caps}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{llcccccccc}
+\toprule
+ & Capability & Prop. & \cite{chandran2026} & \cite{bao2025paradise} & \cite{rao2026} & \cite{usman2025} & \cite{wodzinski2025} & \cite{aydin2025} & \cite{lew2024} \\
+\midrule
+\multicolumn{10}{l}{\emph{Tasks}} \\
+1 & Lesion segmentation & \yes & \yes & \yes & \yes & \yes & \yes & \yes &  \\
+2 & Severity grading (mild / moderate / severe) & \part & \yes &  &  &  &  &  &  \\
+3 & Outcome or risk prediction & \part &  &  &  &  &  &  & \yes \\
+4 & All tasks learned jointly in one network & \yes &  &  &  &  &  &  &  \\
+5 & Clinical variables used as model input & \yes & \yes &  &  &  &  &  & \yes \\
+\multicolumn{10}{l}{\emph{Data and protocol}} \\
+6 & Public BONBID-HIE data & \yes & \yes & \yes & \yes & \yes & \yes & \yes &  \\
+7 & \adc{} and \zadc{} both used as input & \yes & \yes & \unk & \yes & \unk & \unk & \unk &  \\
+8 & Evaluated on the 44-case test split & & \yes & \unk & \unk & \unk & \yes & \yes &  \\
+9 & Patient-level $k$-fold cross-validation on the public cases & \part &  &  & \unk & \unk &  &  &  \\
+10 & Frozen split, fingerprint published & \part &  &  &  &  &  &  &  \\
+11 & Inner validation separate from the evaluation fold & \part & \unk & \unk & \unk & \unk & \unk & \unk &  \\
+\multicolumn{10}{l}{\emph{Metrics}} \\
+12 & Dice & \yes & \yes & \yes & \yes & \yes & \yes & \yes &  \\
+13 & MASD and NSD at 2\,mm & \part & \yes & \unk & \yes & \yes & \unk & \unk &  \\
+14 & Sensitivity and specificity & \yes & \yes & \unk & \unk & \unk & \unk & \unk &  \\
+15 & Results by lesion size & \yes &  & \unk & \unk & \unk & \unk & \unk &  \\
+16 & Per-patient results table published & \yes &  & \unk & \unk & \unk & \unk & \unk &  \\
+17 & Confidence intervals or paired tests & \part &  & \unk & \unk & \unk & \unk & \unk &  \\
+\multicolumn{10}{l}{\emph{Federated learning and privacy}} \\
+18 & Federated training & \part &  &  &  &  &  &  &  \\
+19 & Heterogeneity between acquisition protocols modelled as clients & \part &  &  &  &  &  &  &  \\
+20 & FedAvg, FedBN and FedProx compared & \part &  &  &  &  &  &  &  \\
+21 & Formal privacy guarantee (DP or secure aggregation) &  &  &  &  &  &  &  &  \\
+22 & Leave-one-site-out evaluation &  &  &  &  &  &  &  &  \\
+\multicolumn{10}{l}{\emph{Reliability and openness}} \\
+23 & Saliency explanation & \part & \yes &  &  &  &  &  &  \\
+24 & Quantitative faithfulness or alignment check &  & \yes &  &  &  &  &  &  \\
+25 & Uncertainty modelled or calibrated risk & & & \yes &  &  &  &  &  \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Notes on the Entries for the Proposed System}
+Rows 2 and 3 are circles because the severity and risk labels are derived and the risk label coincides with the severe class (Section~\ref{sec:labels}). Rows 9 and 10 are circles because the centralised benchmark uses stratified five-fold splits with a published hash, whereas the federated results come from one split that differs between runs. Row 13: surface metrics exist for the centralised pilots and not yet for the federated runs. Row 17 is a circle because exact intervals are given for accuracies and a paired comparison only where per-patient data exist. Rows 18--20 are circles because the federation is simulated on one machine on a single split with one value of $\mu$. Row 23 is a circle because the Eigen-CAM output is a prototype that did not align with the lesions in the pilot figures. Row 24 is blank for the proposed system and a tick for~\cite{chandran2026}, which reports an insertion and deletion analysis and a focus-versus-lesion Dice; the latter was low (0.476 on five cases in one table and 0.152 at the same percentile in another), so the tick marks the existence of the analysis and not a strong result.
+
+\subsection{Design and training of the compared systems}
+Table~\ref{tab:design} lists, for each system, what it takes as input, what it is built from, how it is trained and what it outputs, as far as could be verified.
+\begin{table*}[t]
+\caption{Design and training of the compared systems. n/r: not reported in the sources read.}
+\label{tab:design}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.11\textwidth}p{0.15\textwidth}p{0.18\textwidth}p{0.16\textwidth}p{0.16\textwidth}p{0.17\textwidth}}
+\toprule
+System & Input & Backbone & Loss & Schedule & Outputs \\
+\midrule
+Proposed (this paper) & 3D patches of \adc{} and \zadc{} (\todo{2 or 3 channels}) plus clinical variables & 3D Swin UNETR (feature size 48, depths 2-2-6-2), cross-attention fusion, \prel{64.38}\,M parameters & soft Dice + CE, ordinal (CORAL) and BCE terms, uncertainty-weighted or equal & \prel{15} federated rounds, FedAvg / FedBN / FedProx, local epochs \tbd & mask, 3-grade severity, risk score for the severe class \\
+\cite{chandran2026} & 2.5D, six channels $128\times128$ (3 slices $\times$ \adc{}, \zadc{}) after Otsu crop & 7-block residual U-Net, about 8.06\,M parameters; XGBoost (200 trees) for severity & BCE + Dice; log-loss for XGBoost & Adam $10^{-4}$, batch 16, up to 50 epochs, patience 15, LR plateau 5 & mask; 3-grade severity from lesion volume, shape and clinical metadata; Grad-CAM \\
+\cite{rao2026} & 2D slices of \adc{} and \zadc{} & U-Net++ with Inception-v4 encoder and channel-spatial attention & Tversky + log-Hausdorff + focal & n/r & mask \\
+\cite{usman2025} & 3D volumes & 3D U-Net & Dice, Dice-Focal, Tversky, Hausdorff-distance and two compound losses & n/r & mask \\
+\cite{bao2025paradise} & n/r & Network with global--local learning and uncertainty-based refinement (as summarized in~\cite{chandran2026}) & n/r & n/r & mask \\
+\cite{wodzinski2025} & n/r & n/r & n/r & heavy data augmentation; reported gain of more than 0.2 Dice over the authors' own baseline & mask \\
+\cite{aydin2025} & n/r & SegResNet with a reciprocal intensity transformation & n/r & n/r & mask \\
+\cite{lew2024} & Multisequence MRI and clinical data & deep model (details n/r) & n/r & n/r & two-year outcome prediction \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Reported performance, each under its own protocol}
+Table~\ref{tab:perf} collects the numbers each source reports. They are \emph{not comparable} with one another or with those of the proposed system: the evaluation sets, the grids on which metrics are computed and the training protocols differ.
+\begin{table*}[t]
+\caption{Reported performance, each under its own protocol. n/r: not reported in the sources read. $^\dagger$ with the 50-voxel component filter.}
+\label{tab:perf}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.19\textwidth}p{0.13\textwidth}cccccc}
+\toprule
+System & Evaluation & Dice & Sens. & Spec. & MASD (mm) & NSD@2 & Severity acc. \\
+\midrule
+Proposed, FedAvg & 21 held-out, 1 split & \prel{0.461} & \prel{0.475} & \prel{0.995} & n/r & n/r & \prel{13/21} \\
+Proposed, FedBN & 21 held-out, 1 split & \prel{0.447} & \prel{0.579} & \prel{0.997} & n/r & n/r & \prel{14/21} \\
+Proposed, FedProx$^\dagger$ & 21 held-out, 1 split & \prel{0.413} & \prel{0.744} & \prel{0.993} & n/r & n/r & \prel{17/21} \\
+Proposed, centralised nnU-Net & 17 held-out, fold 1 & \prel{0.515} & \prel{0.510} & n/r & \prel{3.55} & \prel{0.648} & -- \\
+\cite{chandran2026} & 44-case test split & 0.758 & 0.802 & 0.993 & 3.64 & 0.79 & 88.64\,\% \\
+PARADISE (as quoted in~\cite{chandran2026}) & n/r & 0.61 & 0.64 & 0.9989 & 3.48 & 0.72 & -- \\
+\cite{rao2026} & n/r & 0.606 & n/r & n/r & 2.65 & 0.748 & -- \\
+\cite{aydin2025} (as quoted in a secondary source) & challenge test & 0.483 & n/r & n/r & n/r & n/r & -- \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Contribution of Each Work and Position of the Proposed System}
+\emph{Chandran and Reghunath~\cite{chandran2026}} is the strongest comparator and the pipeline reproduced in the centralised notebooks of the research. It provides a 2.5D segmentation network of modest size, a severity classifier on lesion-derived and clinical features with a published confusion matrix, and the most complete explainability analysis in the area. It trains in two stages on pooled data, uses no federation, evaluates on the 44-case test split, and derives severity labels from clinical thresholds and extracted lesion volume, so the same circularity concern applies to it. The proposed system provides joint training of the three outputs and a federated setting, but its segmentation numbers are preliminary and, on the centralised pilot, below the published ones; its explainability is weaker.
+
+\emph{Rao et al.~\cite{rao2026}} show that a 2D network with a composite boundary-aware loss can match 3D models at lower cost, and report surface metrics. They address loss design, which the research holds fixed, and train centrally. A loss of this kind is a natural next step for the proposed model, whose small-lesion over-segmentation is its clearest weakness.
+
+\emph{Usman et al.~\cite{usman2025}} provide the most systematic study of losses on a 3D U-Net. They do not use clinical data, severity or federation. Their finding that compound losses beat single ones is relevant to the multi-task objective of the research.
+
+\emph{PARADISE~\cite{bao2025paradise}} is the dataset group's own network, with uncertainty-based refinement; uncertainty is the one capability in Table~\ref{tab:caps} (row 25) that the proposed system lacks and a comparator has.
+
+\emph{The challenge entries~\cite{wodzinski2025,aydin2025}} show how much simple choices matter: heavy augmentation alone gave a gain larger than most architectural changes. Both train centrally on segmentation only.
+
+\emph{AI-OPiNE~\cite{lew2024}} predicts outcome from imaging and clinical data on trial data; it is the only comparator with a genuine outcome target, which the risk output of the proposed system is not.
+
+\emph{Overall.} What no compared work provides, and what the proposed system provides at least in simulation, is federated training with acquisition-protocol clients, a comparison of aggregation algorithms, and joint prediction of mask, grade and risk in one network. What the compared work provides and the proposed system does not yet is, in order of importance, a segmentation result on the standard test split, a genuine outcome label, uncertainty, a validated explanation, and formal privacy. These gaps are stated in Section~\ref{sec:discussion}.
+
+% ---------------------------------------------------------------------
+\section{Discussion and Limitations}
+\label{sec:discussion}
+\todo{Write the discussion once the frozen-split results exist. Planned points: which algorithm to carry forward and why, with intervals; the cost of federation measured against a centralised multi-task model trained on the same split; the small-lesion failure and the size-aware remedies (Section~\ref{sec:dicefragile} shows it is not only a metric effect); what the clinical branch contributes in an ablation.}
+
+The present results are preliminary and the following limitations decide how far they can be trusted.
+
+\emph{Client definition.} The three clients are acquisition-protocol groups, not vendors (Section~\ref{sec:clients}). The dataset has two vendors and no Philips scanner. Any statement about vendor-induced domain shift, in this paper or in earlier internal material, must be removed or re-derived from clients built from the metadata.
+
+\emph{Labels.} Severity and risk are derived labels, the risk label coincides with the severe class in the pilot, and the dataset contains no follow-up outcome. If the derivation uses variables that the clinical branch also receives, the accuracy of both heads measures how well the network recovers a labelling rule. A fair estimate needs the label definition, an ablation without the clinical branch, and a baseline that predicts the label from the clinical variables alone.
+
+\emph{Test set and selection.} One split of 21 patients, 6 to 8 per client, with no frozen identifier; two runs used different test patients; the number of rounds, $\mu$ and the component filter were fixed after looking at test-set monitoring. Confidence intervals at this sample size are wide (for example 0.58 to 0.95 around a severity accuracy of 0.81). A frozen validation-protected protocol with repeated seeds and cross-validation is required before any ranking is published.
+
+\emph{Metrics.} Federated Dice includes lesion-free patients scored by convention, one of whom contributes a full point; surface metrics are missing for the federated runs; the lesion-size table of the pilot report does not reproduce from its own per-patient data.
+
+\emph{Post-processing.} The component filter changes Dice by 0.083 on average and was applied to FedProx at least.
+
+\emph{Inputs and architecture.} The reports disagree on whether the model has two or three input channels, on the number of clinical variables and on its size. The three-channel version uses a prior map derived from \zadc{}, which the centralised benchmark deliberately excludes.
+
+\emph{Comparison with centralised training.} The centralised and federated numbers come from different test sets and schedules, so the cost or gain of federation is unmeasured. A statement that the federated model outperforms centralised baselines is not supported. The segmentation result is also lower than the best centralised single-task pilot, and the only quantity on which a federated variant exceeds a centralised pilot is sensitivity, at a lower precision.
+
+\emph{Privacy.} The setting is simulated on one machine, and weight sharing gives no formal privacy guarantee~\cite{zhu2019leakage}. Statements that the framework satisfies particular legal regimes, or that it can be used within a clinical time window for treatment decisions, are not supported by anything measured here; neonatal MRI is generally obtained days after birth.
+
+\emph{Explainability.} The Eigen-CAM maps in the pilot figures are coarse and in several cases concentrate on image borders and corners; no alignment with the lesion was measured, and no interpretability claim is made.
+
+\emph{What would make the paper publishable.} (i) Rebuild or relabel the clients from the metadata; (ii) freeze the split and the test list with a hash and add a per-client validation set; (iii) train a centralised multi-task model on the same split so that the cost of federation is measured; (iv) run FedAvg, FedBN and FedProx with matched post-processing, at least three seeds and per-patient outputs for paired tests; (v) add MASD, NSD and lesion-size results by the challenge convention; (vi) define the severity and risk labels, add the clinical-branch ablation, and train the risk head on the real two-year outcome labels of the 2024 challenge release or drop that wording; (vii) either validate the saliency maps against the lesions or remove them.
+
+% ---------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+\todo{Three to five sentences, written last: the finding, the algorithm recommended for the next stage with its uncertainty, and one concrete next step. No new results.}
+
+\section*{Data and Code Availability}
+The BONBID-HIE data are public~\cite{bao2024zenodo}. The code, the client definitions and the frozen split will be released at \tbdnote{repository URL}.
+
+\section*{Ethical Statement}
+This is a secondary analysis of a public, de-identified dataset; no new data were collected. \todo{Confirm wording with the venue's policy.}
+
+\section*{Acknowledgment}
+\todo{Funding, compute and supervisor acknowledgments.}
+
+% ---------------------------------------------------------------------
+\appendices
+\section{Federated settings}
+\label{app:fl}
+\begin{table}[h]
+\caption{Federated settings. Values in red were not available in the reports.}
+\label{tab:flset}
+\centering
+\footnotesize
+\begin{tabular}{p{0.38\columnwidth}p{0.52\columnwidth}}
+\toprule
+Setting & Value \\
+\midrule
+Clients & 3, defined by matrix size ($128^2$, $256^2$, $160^2$) \\
+Local train / test patients & 26/8, 19/7, 19/6 \\
+Aggregation weights & $p_k=N_k/N$ \\
+Rounds & 15 \\
+FedProx $\mu$ & 0.01 (single value) \\
+Local epochs per round & \tbd \\
+Local optimizer, learning rate, batch & \tbd \\
+Patch size and sampling & \tbd \\
+Post-processing & components $<50$ voxels removed (applied to FedProx; others \tbd) \\
+Loss weighting & uncertainty-weighted or equal (\tbd) \\
+Seeds & 1 \\
+Hardware & one NVIDIA RTX A6000, 48\,GB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Per-patient results of the FedProx run}
+\label{app:patients}
+Table~\ref{tab:patients} lists the 21 test patients of the 15-round FedProx run as reported. Clients are named by matrix size (Table~\ref{tab:clients}). Dice is shown before and after the 50-voxel filter; lesion-free patients (GT 0.0\,mL) receive the convention score. Severity and risk are as predicted by the model.
+\begin{table*}[t]
+\caption{Per-patient results, FedProx, 21 test patients. \textbf{Preliminary}.}
+\label{tab:patients}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcrrrrlll}
+\toprule
+Patient & Client & GT (mL) & Pred (mL) & Dice raw & Dice filt. & True sev. & Pred sev. & Risk (\%) \\
+\midrule
+MGHNICU\_290 & C1 & 2.7 & 7.8 & 0.361 & 0.422 & Mild & Mild & 1.6 \\
+MGHNICU\_312 & C1 & 1.5 & 11.4 & 0.109 & 0.214 & Mild & Mild & 1.6 \\
+MGHNICU\_231 & C1 & 0.0 & 2.7 & 0.000 & 0.000 & Mild & Mod. & 1.7 \\
+MGHNICU\_264 & C1 & 43.1 & 97.8 & 0.453 & 0.456 & Mod. & Mod. & 1.9 \\
+MGHNICU\_323 & C1 & 5.4 & 8.7 & 0.337 & 0.425 & Mod. & Mod. & 1.6 \\
+MGHNICU\_028 & C1 & 105.1 & 203.5 & 0.633 & 0.650 & Severe & Severe & 91.1 \\
+MGHNICU\_010 & C1 & 429.9 & 363.5 & 0.756 & 0.754 & Severe & Severe & 91.4 \\
+MGHNICU\_299 & C1 & 71.7 & 149.3 & 0.510 & 0.519 & Severe & Mod. & 21.4 \\
+MGHNICU\_442 & C2 & 0.0 & 0.0 & 0.000 & 1.000 & Mild & Mild & 1.7 \\
+MGHNICU\_376 & C2 & 0.6 & 1.6 & 0.271 & 0.536 & Mild & Mild & 1.6 \\
+MGHNICU\_214 & C2 & 3.2 & 13.6 & 0.200 & 0.188 & Mod. & Mod. & 1.6 \\
+MGHNICU\_070 & C2 & 19.8 & 34.8 & 0.553 & 0.584 & Mod. & Mod. & 1.7 \\
+MGHNICU\_069 & C2 & 530.3 & 282.7 & 0.633 & 0.620 & Severe & Severe & 90.9 \\
+MGHNICU\_105 & C2 & 1309.7 & 1.7 & 0.006 & 0.003 & Severe & Severe & 90.4 \\
+MGHNICU\_101 & C2 & 1078.5 & 1205.4 & 0.878 & 0.878 & Severe & Severe & 91.0 \\
+MGHNICU\_453 & C3 & 0.3 & 14.5 & 0.031 & 0.042 & Mild & Mod. & 1.7 \\
+MGHNICU\_432 & C3 & 0.0 & 4.8 & 0.000 & 0.000 & Mild & Mod. & 1.6 \\
+MGHNICU\_449 & C3 & 4.1 & 34.1 & 0.137 & 0.136 & Mod. & Mod. & 1.7 \\
+MGHNICU\_378 & C3 & 6.9 & 23.2 & 0.157 & 0.181 & Mod. & Mod. & 1.7 \\
+MGHNICU\_444 & C3 & 1.6 & 5.4 & 0.261 & 0.454 & Mod. & Mod. & 16.6 \\
+MGHNICU\_437 & C3 & 31.9 & 20.0 & 0.645 & 0.607 & Severe & Severe & 43.9 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Reproducibility checklist}
+\begin{itemize}
+\item Patient-level separation of training and test data: yes (federated split not yet frozen).
+\item Hidden test set or its labels used anywhere: no.
+\item Model, round count, $\mu$ or filter chosen without looking at the test set: no, not yet.
+\item Identical post-processing for all algorithms: \tbd.
+\item Seeds and number of repeats: one run per algorithm.
+\item Code, client lists and split released: \tbd.
+\item Software versions and hardware: \tbd (hardware: RTX A6000).
+\end{itemize}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

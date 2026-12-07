@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.ipynb_checkpoints/
+*.zip
+*.nii
+*.nii.gz
+*.pth
+*.pt
+.DS_Store
